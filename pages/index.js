@@ -10,7 +10,6 @@ const FIELDS = [
 ];
 const LEVELS   = [{ id:"1", label:"1級", sub:"Advanced" }, { id:"2", label:"2級", sub:"Standard" }];
 const HIST_KEY = "quiz_hist_v5";
-const AI_TIMEOUT = 20000;
 
 // ─── 問題バンク ─────────────────────────────────────────────────────────────
 const QB = {
@@ -164,17 +163,6 @@ function saveHist(arr) {
   try { localStorage.setItem(HIST_KEY, JSON.stringify(arr.slice(0, 100))); } catch {}
 }
 
-// AI応答バリデーション
-function validateQuestion(q) {
-  if (typeof q !== "object" || q === null) return false;
-  if (typeof q.q !== "string" || q.q.trim() === "") return false;
-  if (!Array.isArray(q.choices) || q.choices.length < 2) return false;
-  const ans = Number(q.answer);
-  if (!Number.isInteger(ans) || ans < 0 || ans >= q.choices.length) return false;
-  if (typeof q.explanation !== "string") return false;
-  return true;
-}
-
 // カスタム確認ダイアログ（window.confirm廃止）
 function ConfirmDialog({ msg, onYes, onNo }) {
   return (
@@ -195,13 +183,11 @@ export default function QuizApp() {
   const [page, setPage]           = useState("top");
   const [field, setField]         = useState(null);
   const [level, setLevel]         = useState(null);
-  const [mode, setMode]           = useState("bank");
   const [questions, setQs]        = useState([]);
   const [qi, setQi]               = useState(0);
   const [answered, setAns]        = useState(null);
   const [scores, setScores]       = useState([]);
   const [history, setHistory]     = useState([]);
-  const [aiNote, setAiNote]       = useState("");
   const [elapsed, setElapsed]     = useState(0);
   const [isRunning, setRunning]   = useState(false);
   const [showConfirm, setConfirm] = useState(false);
@@ -229,63 +215,16 @@ export default function QuizApp() {
     if (bank.length === 0) { setRunning(false); return; }
     const qs = shuffle(bank).slice(0, 10).map(shuffleChoices);
     setQs(qs);
-    setAiNote("📚 過去問・参考書準拠バンクより出題");
     setPage("quiz");
     setRunning(false);
   }, [field, level]);
 
-  const loadAiQuestions = useCallback(async () => {
-    setPage("loading");
-    const name = fd?.label ?? field;
-    const prompt = `You are a Japanese technical certification examiner for "${name}" (Level ${level}).
-Return ONLY a valid JSON array of 10 questions. No markdown.
-Format: [{"type":"knowledge","q":"問題文","choices":["A","B","C","D"],"answer":0,"explanation":"詳細解説","pitfall":"注意点"}]
-Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc". Vary answer between 0,1,2,3.`;
-
-    const ctrl = new AbortController();
-    const timeoutId = setTimeout(() => ctrl.abort(), AI_TIMEOUT);
-
-    try {
-      const res = await fetch("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-
-      if (data.error) throw new Error(data.error);
-
-      const text = (data.content ?? []).filter(b => b.type === "text").map(b => b.text).join("");
-      const s = text.indexOf("["), e = text.lastIndexOf("]");
-      if (s !== -1 && e > s) {
-        const parsed = JSON.parse(text.slice(s, e + 1));
-        const valid = Array.isArray(parsed) ? parsed.filter(validateQuestion) : [];
-        if (valid.length >= 5) {
-          setQs(valid.slice(0, 10));
-          setAiNote("🤖 AI生成問題");
-          setPage("quiz");
-          setRunning(false);
-          return;
-        }
-      }
-      throw new Error("valid questions < 5");
-    } catch {
-      clearTimeout(timeoutId);
-      loadBankQuestions();
-      setAiNote("📚 AI生成に失敗 → 過去問バンクより出題");
-    }
-  }, [field, level, fd, loadBankQuestions]);
-
-  const startQuiz = useCallback(async () => {
+  const startQuiz = useCallback(() => {
     if (!field || !level || isRunning) return;
     setRunning(true);
     setQi(0); setAns(null); setScores([]); setElapsed(0);
-    mode === "ai" ? await loadAiQuestions() : loadBankQuestions();
-  }, [field, level, mode, isRunning, loadAiQuestions, loadBankQuestions]);
+    loadBankQuestions();
+  }, [field, level, isRunning, loadBankQuestions]);
 
   const handleAnswer = useCallback((idx) => {
     if (answered !== null) return;
@@ -298,7 +237,7 @@ Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc".
       const total   = questions.length || 1;
       const correct = scores.filter(Boolean).length;
       const rec = {
-        id: Date.now(), field, level, correct, total, elapsed, mode: aiNote,
+        id: Date.now(), field, level, correct, total, elapsed,
         date: new Date().toLocaleString("ja-JP", { month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit" }),
       };
       const newHist = [rec, ...loadHist()];
@@ -309,7 +248,7 @@ Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc".
       setQi(i => i + 1);
       setAns(null);
     }
-  }, [qi, questions, scores, field, level, elapsed, aiNote]);
+  }, [qi, questions, scores, field, level, elapsed]);
 
   const total        = questions.length || 1;
   const finalCorrect = scores.filter(Boolean).length;
@@ -346,11 +285,6 @@ Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc".
             </button>
           ))}
         </div>
-        <div className="s-label">// 出題モード</div>
-        <div className="mode-row">
-          <button className={`mode-btn${mode === "bank" ? " active-bank" : ""}`} onClick={() => setMode("bank")}>📚 過去問バンク</button>
-          <button className={`mode-btn${mode === "ai" ? " active-ai" : ""}`} onClick={() => setMode("ai")}>🤖 AI生成</button>
-        </div>
         <button className="start-btn" onClick={startQuiz} disabled={!field || !level || isRunning}>
           {isRunning ? "準備中..." : field && level ? `${fd?.label} ${level}級 — 10問スタート` : "分野と級を選んでください"}
         </button>
@@ -358,7 +292,7 @@ Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc".
     </>
   );
 
-  // ── LOADING ──
+  // ── LOADING (unused, kept as safety net) ──
   if (page === "loading") return (
     <>
       <Head><title>技能士検定 Quiz</title></Head>
@@ -443,7 +377,6 @@ Rules: knowledge-heavy (80%), include 1-2 calculation problems with type:"calc".
             <span className="app-title mono">結果</span>
             <button className="nav-btn" onClick={() => setPage("history")}>履歴</button>
           </div>
-          {aiNote && <div className="notice-box">{aiNote}</div>}
           <div className="result-card">
             <span className="result-big">{finalCorrect}</span>
             <span className="result-denom">/ {total} CORRECT</span>
